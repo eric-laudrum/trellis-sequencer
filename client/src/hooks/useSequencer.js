@@ -74,6 +74,7 @@ export const useSequencer = (
     useEffect(() => { gridRef.current = gridState; }, [gridState]);
     useEffect(() => { sampleRef.current = samples; }, [samples]);
 
+    {/*
     // Stock sounds
     useEffect(() => {
         const loadStockSounds = async () => {
@@ -134,7 +135,7 @@ export const useSequencer = (
 
         loadStockSounds();
     }, []);
-
+    */}
     const movePad = useCallback((sourceIndex, targetIndex) => {
         if (sourceIndex === targetIndex) return;
 

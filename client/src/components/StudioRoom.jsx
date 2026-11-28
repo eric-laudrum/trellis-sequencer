@@ -5,6 +5,7 @@ import SampleSidebar from "./SampleSidebar.jsx";
 import WaveformEditor from "./WaveformEditor.jsx";
 import { useSequencer } from "../hooks/useSequencer.js";
 import ChatPanel from "./ChatPanel.jsx";
+import HelpButton from "./HelpModal.jsx";
 
 import "../styles/StudioRoom.css";
 
@@ -305,6 +306,7 @@ export default function StudioRoom({ room, socket, onLeave }) {
             <div className="room-header">
                 <h1 className='main-title'>STUDIO: {room.name}</h1>
                 <div style={{display: 'flex', gap: '15px', alignItems: 'center'}}>
+                    <HelpButton />
                     <button
                         className="settings-btn"
                         style={{display: 'flex', alignItems: 'center', gap: '8px', border: `1px solid ${userColor}`}}
@@ -565,12 +567,7 @@ export default function StudioRoom({ room, socket, onLeave }) {
                 <div className="sequencer-column">
                     <div className="bar-controls-row">
                         <div className="bar-navigation-utils">
-                            <button
-                                className={`follow-btn ${followPlayhead ? 'on' : ''}`}
-                                onClick={() => setFollowPlayhead(!followPlayhead)}
-                            >
-                                FOLLOW
-                            </button>
+
                             <button
                                 className={`follow-btn ${isLoopMode ? 'on' : ''}`}
                                 onClick={toggleLoopMode}
@@ -586,6 +583,12 @@ export default function StudioRoom({ room, socket, onLeave }) {
                         </div>
 
                         <div className="bar-navigation-pages">
+                            <button
+                                className={`follow-btn ${followPlayhead ? 'on' : ''}`}
+                                onClick={() => setFollowPlayhead(!followPlayhead)}
+                            >
+                                FOLLOW
+                            </button>
                             {Array.from({length: numBars || 1}).map((_, i) => (
                                 <div key={i} className="bar-btn-wrapper">
                                     <button

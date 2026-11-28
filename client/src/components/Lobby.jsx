@@ -3,8 +3,8 @@ import '../styles/Lobby.css';
 
 const ACCESS_OPTIONS = [
     { value: 'public', label: 'Public', description: 'Listed and open to everyone' },
-    { value: 'locked', label: 'Locked', description: 'Listed; you approve each guest' },
-    { value: 'invisible', label: 'Invisible', description: 'Unlisted; guests need the room number' },
+    { value: 'locked', label: 'Locked', description: 'Listed: you approve each guest' },
+    { value: 'invisible', label: 'Invisible', description: 'Hidden: guests need the room number' },
 ];
 
 export default function Lobby({ socket, onCreate, onJoin, joinStatus, onCancelJoin }) {
@@ -63,6 +63,31 @@ export default function Lobby({ socket, onCreate, onJoin, joinStatus, onCancelJo
                 </div>
             )}
 
+
+
+            <div className="room-list">
+                <h3>Rooms</h3>
+                <p className="room-list-caption">Hidden rooms do not appear in this list.</p>
+                {rooms.length === 0 && <p className="empty-msg">There are currently no listed rooms.</p>}
+                {rooms.map(room => (
+                    <div key={room.id} className="room-item">
+                        <div className="room-info">
+                            <div className="room-name">{room.name}</div>
+                            <div className="room-meta">
+                                <span>#{room.id}</span>
+                                {room.access === 'locked' && <span className="room-privacy-badge">🔒 LOCKED</span>}
+                            </div>
+                        </div>
+                        <div className="room-actions">
+                            <div className="room-count">{room.count} active {room.count === 1 ? 'user' : 'users'}</div>
+                            <button type="button" className="join-button" onClick={() => onJoin(room.id)} disabled={!isConnected || isBusy}>
+                                {room.access === 'locked' ? 'REQUEST TO JOIN' : 'JOIN'}
+                            </button>
+                        </div>
+                    </div>
+                ))}
+            </div>
+
             <div className="lobby-forms">
                 <form className="create-section" onSubmit={submitCreate}>
                     <h3>Create a room</h3>
@@ -101,7 +126,7 @@ export default function Lobby({ socket, onCreate, onJoin, joinStatus, onCancelJo
 
                 <form className="join-code-section" onSubmit={submitJoin}>
                     <h3>Have a room number?</h3>
-                    <p>Enter the six-digit number to find any room, including invisible rooms.</p>
+                    <p>Enter the six-digit number to find any room, including hidden rooms.</p>
                     <div className="join-code-controls">
                         <label className="sr-only" htmlFor="room-code">Six-digit room number</label>
                         <input
@@ -119,29 +144,6 @@ export default function Lobby({ socket, onCreate, onJoin, joinStatus, onCancelJo
                         </button>
                     </div>
                 </form>
-            </div>
-
-            <div className="room-list">
-                <h3>Rooms</h3>
-                <p className="room-list-caption">Invisible rooms do not appear in this list.</p>
-                {rooms.length === 0 && <p className="empty-msg">There are currently no listed rooms.</p>}
-                {rooms.map(room => (
-                    <div key={room.id} className="room-item">
-                        <div className="room-info">
-                            <div className="room-name">{room.name}</div>
-                            <div className="room-meta">
-                                <span>#{room.id}</span>
-                                {room.access === 'locked' && <span className="room-privacy-badge">🔒 LOCKED</span>}
-                            </div>
-                        </div>
-                        <div className="room-actions">
-                            <div className="room-count">{room.count} active {room.count === 1 ? 'user' : 'users'}</div>
-                            <button type="button" className="join-button" onClick={() => onJoin(room.id)} disabled={!isConnected || isBusy}>
-                                {room.access === 'locked' ? 'REQUEST TO JOIN' : 'JOIN'}
-                            </button>
-                        </div>
-                    </div>
-                ))}
             </div>
         </div>
     );
