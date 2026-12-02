@@ -4,6 +4,7 @@ self.addEventListener('install', (e) => {
             return cache.addAll(['/', '/index.html']);
         })
     );
+    self.skipWaiting();
 });
 
 self.addEventListener('activate', (e) => {
