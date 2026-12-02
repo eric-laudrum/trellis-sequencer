@@ -79,13 +79,13 @@ button:hover {
   .app-container {
     height: auto;
     min-height: 100vh;
-    overflow-y: visible;
+    overflow-y: auto;
   }
 
   .seq-main {
     flex-direction: column;
     overflow-y: auto;
-  }
+    scroll-snap-type: y proximity;
 
   .grid-and-controls-wrapper {
     flex-direction: column;
