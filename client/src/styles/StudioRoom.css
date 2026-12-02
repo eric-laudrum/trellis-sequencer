@@ -209,7 +209,6 @@ h1.main-title {
     gap: 8px;
     font-size: 0.8rem;
     color: var(--primary);
-``
 }
 
 .preview-btn {
@@ -672,9 +671,48 @@ h1.main-title {
 @media (max-width: 850px) {
     .app-container {
         width: 100%;
+        height: 100dvh;
         padding: 0;
         margin: 0;
         box-sizing: border-box;
+        overflow-x: hidden;
+        overflow-y: auto;
+        scroll-snap-type: y proximity;
+        overscroll-behavior: contain;
+    }
+
+    /* Let the mobile container own scrolling: no height locks or nested scroll traps. */
+    .seq-main {
+        flex-direction: column;
+        flex: 0 0 auto;
+        height: auto;
+        overflow: visible;
+        scroll-snap-type: none;
+    }
+
+    .sequencer-column {
+        flex: 0 0 auto;
+        height: auto;
+        overflow: visible;
+        padding-right: 0;
+        scroll-snap-align: start;
+    }
+
+    .seq-header {
+        scroll-snap-align: start;
+    }
+
+    .grid-and-controls-wrapper {
+        height: auto;
+        padding-bottom: 75px !important;
+    }
+
+    /* Keep the 8x8 grid square without inheriting a constrained 100% height. */
+    .grid-container {
+        height: auto;
+        max-height: none;
+        width: 100%;
+        max-width: 100%;
     }
 
     h1.main-title {
@@ -701,10 +739,6 @@ h1.main-title {
     .add-bar-btn,
     .bar-btn-wrapper {
         flex-shrink: 0 !important;
-    }
-
-    .grid-and-controls-wrapper {
-        padding-bottom: 75px !important;
     }
 
     .play-controls {

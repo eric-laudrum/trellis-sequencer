@@ -77,15 +77,20 @@ button:hover {
 /* --- Mobile Responsiveness --- */
 @media (max-width: 850px) {
   .app-container {
-    height: auto;
-    min-height: 100vh;
+    height: 100dvh;
+    min-height: 100dvh;
+    overflow-x: hidden;
     overflow-y: auto;
+    scroll-snap-type: y proximity;
+    overscroll-behavior: contain;
   }
 
   .seq-main {
     flex-direction: column;
-    overflow-y: auto;
-    scroll-snap-type: y proximity;
+    height: auto;
+    overflow: visible;
+    scroll-snap-type: none;
+  }
 
   .grid-and-controls-wrapper {
     flex-direction: column;
