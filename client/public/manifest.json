@@ -16,15 +16,5 @@
       "sizes": "512x512",
       "type": "image/svg+xml"
     }
-  ],
-  "screenshots": [
-    {
-      "src": "/images/trellis-wide.png",
-      "form_factor": "wide"
-    },
-    {
-      "src": "/images/trellis-mobile.png",
-      "form_factor": "narrow"
-    }
   ]
 }
