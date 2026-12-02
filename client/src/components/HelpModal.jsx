@@ -2,13 +2,19 @@ import React, { useState, useEffect } from 'react';
 import '../styles/HelpModal.css';
 
 const HELP_SECTIONS = [
-  {
-    title: 'Samples',
+
+    {
+    title: 'Sample Library',
     items: [
-      { label: 'Upload / Record', desc: 'Upload or record a sample (WAV, MP3).' },
-      { label: 'Select', desc: 'Click a sample to load it into the waveform editor.' },
+        { label: 'Upload / Record', desc: 'Upload or record a sample (WAV, MP3). Max file size is 30MB.' },
+        { label: 'Select', desc: 'Click a sample to load it into the waveform editor.' },
+        { label: 'Edit Volume', desc: 'Adjust the volume bar in the sample list. Hold Shift to select and edit multiple samples at once.' },
+        { label: 'Play', desc: 'Preview the sample audio.' },
+        { label: '+', desc: 'Duplicate the sample.' },
+        { label: 'x', desc: 'Delete samples from the sequencer.' },
     ],
   },
+
   {
     title: 'Waveform Editor',
     items: [
@@ -22,15 +28,7 @@ const HELP_SECTIONS = [
       { label: 'Zoom', desc: 'Use + / - to zoom, Reset for full view, or hold Shift and drag across the map to zoom into a selection.' },
     ],
   },
-  {
-    title: 'Sample Library',
-    items: [
-      { label: 'Edit Volume', desc: 'Adjust the volume bar in the sample list. Hold Shift to select and edit multiple samples at once.' },
-      { label: 'Play', desc: 'Preview the sample audio.' },
-      { label: '+', desc: 'Duplicate the sample.' },
-      { label: 'x', desc: 'Delete samples from the sequencer.' },
-    ],
-  },
+  
   {
     title: 'Sequence / Grid',
     items: [

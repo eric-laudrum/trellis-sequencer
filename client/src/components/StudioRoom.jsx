@@ -475,11 +475,16 @@ export default function StudioRoom({ room, socket, onLeave }) {
                                     <option value="1">1</option>
                                     <option value="2">2</option>
                                     <option value="3">3</option>
+                                    <option value="4">4</option>
+                                    <option value="5">5</option>
+                                    <option value="6">6</option>
+                                    <option value="7">7</option>
+                                    <option value="8">8</option>
                                 </select>
                             </div>
 
                             {/* Mode Selector */}
-                            <div className="sample-setting choke-select setting-mode">
+                            <div className="sample-setting choke-select setting-mode" id="mode-select">
                                 <span style={{fontSize: '10px', color: 'gray', marginRight: '5px'}}>MODE</span>
                                 <select
                                     className="group-select"
