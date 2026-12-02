@@ -96,6 +96,7 @@ h1.main-title {
     border: 1px solid #333;
     background: var(--bg-darker);
     overflow-y: visible;
+    scroll-snap-align: start;
 
 }
 
@@ -104,7 +105,8 @@ h1.main-title {
     justify-content: flex-start;
     gap: 15px;
     flex: 1;
-    overflow: hidden;
+    overflow-y: auto;
+    scroll-snap-type: y proximity;
     height: 100%;
     position: relative;
 
@@ -118,6 +120,7 @@ h1.main-title {
     overflow: hidden;
     height: 100%;
     padding-right: 295px;
+    scroll-snap-align: start;
 
 }
 
