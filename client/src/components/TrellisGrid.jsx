@@ -1,14 +1,18 @@
 import React, {useRef, useState} from 'react';
 import '../styles/TrellisGrid.css';
 
-const TrellisGrid = ({ gridState, onToggle, activeStep, padCount, samples, selectedFamilyId, onSetHold, onMovePad, localLoopRange }) => {
+const TrellisGrid = ({ gridState, onToggle, activeStep, padCount, samples, selectedFamilyId, onSetHold, onMovePad, onDropSample, localLoopRange }) => {
     const cols = Math.sqrt(padCount);
     const rows = cols;
 
     const [dragStartIdx, setDragStartIdx] = useState(null);
     const [dragEnterIdx, setDragEnterIdx] = useState(null);
     const [dragMode, setDragMode] = useState(null);
+    const [sampleDragOverIdx, setSampleDragOverIdx] = useState(null);
     const gridRef = useRef(null);
+
+    // A library drag has no originating pad and carries a "sample:<id>" payload
+    const isSampleDrag = (e) => dragStartIdx === null && Array.from(e.dataTransfer.types || []).includes('text/plain');
 
     const getSeqStep = (idx) => {
         const col = idx % cols;
@@ -206,16 +210,28 @@ const TrellisGrid = ({ gridState, onToggle, activeStep, padCount, samples, selec
                                 }}
                                 onDragOver={(e) => {
                                     e.preventDefault();
+
+                                    if (isSampleDrag(e)) {
+                                        e.dataTransfer.dropEffect = 'copy';
+                                        setSampleDragOverIdx(prev => (prev === i ? prev : i));
+                                        return;
+                                    }
+
                                     setDragEnterIdx(prev => {
                                         if (prev !== i && getSeqStep(i) >= getSeqStep(dragStartIdx)) return i;
                                         return prev;
                                     });
                                 }}
+                                onDragLeave={() => {
+                                    setSampleDragOverIdx(prev => (prev === i ? null : prev));
+                                }}
                                 onDrop={(e) => {
                                     e.preventDefault();
                                     const transferData = e.dataTransfer.getData('text/plain');
 
-                                    if (transferData === 'hold') {
+                                    if (transferData.startsWith('sample:')) {
+                                        if (onDropSample) onDropSample(transferData.slice('sample:'.length), i);
+                                    } else if (transferData === 'hold') {
                                         if (dragStartIdx !== null && getSeqStep(i) > getSeqStep(dragStartIdx)) {
                                             if (selectedFamilyId) onSetHold(dragStartIdx, i, selectedFamilyId);
                                         }
@@ -229,13 +245,15 @@ const TrellisGrid = ({ gridState, onToggle, activeStep, padCount, samples, selec
                                     setDragStartIdx(null);
                                     setDragEnterIdx(null);
                                     setDragMode(null);
+                                    setSampleDragOverIdx(null);
                                 }}
                                 onDragEnd={() => {
                                     setDragStartIdx(null);
                                     setDragEnterIdx(null);
                                     setDragMode(null);
+                                    setSampleDragOverIdx(null);
                                 }}
-                                className={`pad ${isPadActive ? 'active' : ''} ${isPlaying ? 'playing' : ''}`}
+                                className={`pad ${isPadActive ? 'active' : ''} ${isPlaying ? 'playing' : ''} ${sampleDragOverIdx === i ? 'drop-target' : ''}`}
                                 style={{
                                     position: 'relative',
                                     zIndex: isStartPad ? 10 : 1,

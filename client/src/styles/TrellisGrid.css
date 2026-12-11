@@ -32,6 +32,13 @@
     border: 2px solid var(--pad-color);
 }
 
+/* Highlight a pad while a library sample is dragged over it */
+.pad.drop-target {
+    border: 2px dashed var(--primary);
+    box-shadow: 0 0 10px var(--primary);
+    filter: brightness(1.25);
+}
+
 .pad.playing {
     border: 1px solid var(--pad-color);
     filter: brightness(1.2);
