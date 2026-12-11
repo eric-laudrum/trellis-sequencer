@@ -108,6 +108,17 @@ export default function SampleSidebar({
         }
     };
 
+    /* Drag a sample onto the board to assign it there */
+    const handleSampleDragStart = (sample, e) => {
+        e.dataTransfer.setData('text/plain', `sample:${sample.id}`);
+        e.dataTransfer.effectAllowed = 'copy';
+
+        if (!multiSelected.includes(sample.id)) {
+            setMultiSelected([sample.id]);
+        }
+        onSelect(sample.id);
+    };
+
     const handleVolumeChange = (id, val) => {
         const idsToUpdate = multiSelected.includes(id) ? multiSelected : [id];
         onVolumeChange(idsToUpdate, val);
@@ -218,7 +229,15 @@ export default function SampleSidebar({
                                             alignItems: 'center'
                                         }}
                                     >
-                                        <div className="sample-name" style={{ flex: 1 }}>{parent.name}</div>
+                                        <div
+                                            className="sample-name"
+                                            style={{ flex: 1 }}
+                                            draggable
+                                            onDragStart={(e) => handleSampleDragStart(parent, e)}
+                                            title="Drag onto a pad to place this sample"
+                                        >
+                                            {parent.name}
+                                        </div>
 
                                         <input
                                             type="range"
@@ -289,7 +308,15 @@ export default function SampleSidebar({
                                                 alignItems: 'center'
                                             }}
                                         >
-                                            <div className="sample-name" style={{ flex: 1 }}>{index + 2}. {slice.name}</div>
+                                            <div
+                                                className="sample-name"
+                                                style={{ flex: 1 }}
+                                                draggable
+                                                onDragStart={(e) => handleSampleDragStart(slice, e)}
+                                                title="Drag onto a pad to place this sample"
+                                            >
+                                                {index + 2}. {slice.name}
+                                            </div>
 
                                             <input
                                                 type="range"

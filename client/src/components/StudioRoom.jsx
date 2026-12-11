@@ -296,6 +296,34 @@ export default function StudioRoom({ room, socket, onLeave }) {
         });
     };
 
+    /* Assign a sample dragged from the library onto a pad */
+    const handleDropSample = (sampleId, index) => {
+        if (!sampleId) return;
+
+        setGridState(prev => {
+            const next = [...prev];
+            const pad = next[index] || { isActive: false, sampleIds: [], userId: null };
+
+            let currentIds = pad.sampleIds || [];
+            if (pad.sampleId && currentIds.length === 0) currentIds = [pad.sampleId];
+
+            if (currentIds.includes(sampleId)) return prev;
+
+            const updatedPad = {
+                ...pad,
+                isActive: true,
+                sampleIds: [...currentIds, sampleId],
+                userId: socket.id
+            };
+            delete updatedPad.sampleId;
+
+            next[index] = updatedPad;
+            socket.emit('pad-toggle', { index, newState: updatedPad });
+
+            return next;
+        });
+    };
+
     const currentSample = samples.find(s => s.id === selectedSampleId);
 
     const selectedFamilyId = currentSample ? (currentSample.parentId || currentSample.id) : null;
@@ -645,6 +673,7 @@ export default function StudioRoom({ room, socket, onLeave }) {
                                         samples={samples}
                                         selectedFamilyId={selectedFamilyId}
                                         onSetHold={(startIdx, endIdx, famId) => setPadHold(startIdx + startIndex, endIdx + startIndex, famId)}
+                                        onDropSample={(sampleId, localIdx) => handleDropSample(sampleId, localIdx + startIndex)}
                                         localLoopRange={localLoopRange}
                                     />
                                 );

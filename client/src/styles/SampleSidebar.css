@@ -88,6 +88,14 @@
     text-align: left;
 }
 
+.sample-item .sample-name[draggable="true"] {
+    cursor: grab;
+}
+
+.sample-item .sample-name[draggable="true"]:active {
+    cursor: grabbing;
+}
+
 .sample-item button,
 .sample-item .choke-select {
     display: none;
