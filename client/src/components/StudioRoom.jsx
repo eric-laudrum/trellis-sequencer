@@ -1,13 +1,23 @@
 // StudioRoom.jsx
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import TrellisGrid  from './TrellisGrid.jsx';
 import SampleSidebar from "./SampleSidebar.jsx";
 import WaveformEditor from "./WaveformEditor.jsx";
 import { useSequencer } from "../hooks/useSequencer.js";
+import { useUser } from "../hooks/useUser.js";
+import { deleteProject, listProjects, loadProject, saveProject } from "../utils/projectApi.js";
+import { exportSongFile } from "../utils/songExport.js";
 import ChatPanel from "./ChatPanel.jsx";
 import HelpButton from "./HelpModal.jsx";
+import AuthModal from "./AuthModal.jsx";
 
 import "../styles/StudioRoom.css";
+
+// Same fallback the uploader uses, so saved projects work on the deployed site too
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL
+    || (window.location.hostname === 'localhost'
+        ? 'http://localhost:4000'
+        : 'https://trellis-sequencer.onrender.com');
 
 export default function StudioRoom({ room, socket, onLeave }) {
     const roomName = room.id;
@@ -33,6 +43,7 @@ export default function StudioRoom({ room, socket, onLeave }) {
         togglePlayback,
         setSelectedSampleId,
         addBar,
+        duplicateBar,
         deleteBar,
         duplicateSample,
         stopAll,
@@ -57,6 +68,7 @@ export default function StudioRoom({ room, socket, onLeave }) {
         toggleLoopMode,
         handleLoopPointSelect,
         isUploading,
+        applyProject,
 
     } = useSequencer(gridState, setGridState, socket, roomName, gridDimension, gridDimension);
 
@@ -134,18 +146,11 @@ export default function StudioRoom({ room, socket, onLeave }) {
     const pickerRef = useRef(null);
 
 
-    const [userName, setUserName] = useState(() => {
-        const storedUser = localStorage.getItem('trellis_user');
-        if (storedUser) {
-            try {
-                const parsed = JSON.parse(storedUser);
-                const savedCustomName = localStorage.getItem(`trellis_custom_name_${parsed.email}`);
-                if (savedCustomName) return savedCustomName;
-                return parsed.email ? parsed.email.split('@')[0] : 'User';
-            } catch (e) {}
-        }
-        return localStorage.getItem('trellis_guest_name') || `Guest-${Math.floor(Math.random() * 10000)}`;
-    });
+    const { user, token, displayName, isSignedIn, signIn, signOut, updateDisplayName } = useUser();
+    const [nameDraftOverride, setNameDraftOverride] = useState(null);
+    const [showAuthModal, setShowAuthModal] = useState(false);
+
+    const nameDraft = nameDraftOverride ?? displayName;
 
     const [userColor] = useState(() => {
         const storedColor = localStorage.getItem('trellis_guest_color');
@@ -156,20 +161,6 @@ export default function StudioRoom({ room, socket, onLeave }) {
         localStorage.setItem('trellis_guest_color', newColor);
         return newColor;
     });
-
-    useEffect(() => {
-        const storedUser = localStorage.getItem('trellis_user');
-        if (storedUser) {
-            try {
-                const parsed = JSON.parse(storedUser);
-                localStorage.setItem(`trellis_custom_name_${parsed.email}`, userName);
-            } catch (e) {}
-        } else {
-            localStorage.setItem('trellis_guest_name', userName);
-        }
-        window.dispatchEvent(new Event('userNameUpdated'));
-    }, [userName]);
-
 
     const toggleRecording = async () => {
         if (isRecording) {
@@ -233,6 +224,13 @@ export default function StudioRoom({ room, socket, onLeave }) {
     const handleBarClick = (index) => {
         setFollowPlayhead(false);
         setViewedBar(index);
+    };
+
+    // Duplicate the bar being viewed and jump to the copy
+    const handleDuplicateBar = () => {
+        duplicateBar(displayBar);
+        setFollowPlayhead(false);
+        setViewedBar(displayBar + 1);
     };
 
     const commitBpm = () => {
@@ -324,6 +322,147 @@ export default function StudioRoom({ room, socket, onLeave }) {
         });
     };
 
+    /* ----- User settings: saved projects, chat, song download ----- */
+    const [projects, setProjects] = useState([]);
+    const [projectLimit, setProjectLimit] = useState(3);
+    const [projectName, setProjectName] = useState('');
+    const [includeChat, setIncludeChat] = useState(false);
+    const [projectStatus, setProjectStatus] = useState('');
+    const [projectBusy, setProjectBusy] = useState(false);
+    const [restoredChat, setRestoredChat] = useState(null);
+    const [exportFormat, setExportFormat] = useState('wav');
+    const chatMessagesRef = useRef([]);
+
+    const handleChatMessages = useCallback((messages) => {
+        chatMessagesRef.current = messages;
+    }, []);
+
+    const refreshProjects = useCallback(async (authToken = token) => {
+        if (!authToken) return;
+        try {
+            const data = await listProjects(BACKEND_URL, authToken);
+            setProjects(data.projects || []);
+            setProjectLimit(data.limit || 3);
+        } catch (err) {
+            setProjectStatus(err.message);
+        }
+    }, [token]);
+
+    const openProfile = () => {
+        setShowProfile(true);
+        setNameDraftOverride(null);
+        if (isSignedIn) refreshProjects();
+    };
+
+    const handleNameSave = () => {
+        if (updateDisplayName(nameDraft)) {
+            setNameDraftOverride(null);
+            setProjectStatus('Screen name updated.');
+        }
+    };
+
+    const handleSignOut = () => {
+        signOut();
+        setProjects([]);
+        setProjectStatus('Signed out.');
+    };
+
+    const handleSaveProject = async () => {
+        if (!isSignedIn) return;
+        setProjectStatus('');
+        setProjectBusy(true);
+
+        try {
+            const sampleData = samples.map((sample) => {
+                const saved = { ...sample };
+                delete saved.buffer; // audio is reloaded from sample.url
+                return saved;
+            });
+
+            // Older messages arrive again when a saved project is reloaded, so keep one copy
+            const chatData = [];
+            if (includeChat) {
+                const seen = new Set();
+                chatMessagesRef.current.forEach(message => {
+                    const key = `${message.userName || message.user}|${message.timestamp}|${message.text}`;
+                    if (seen.has(key)) return;
+                    seen.add(key);
+                    chatData.push(message);
+                });
+            }
+
+            const data = await saveProject(BACKEND_URL, token, {
+                name: projectName.trim() || `${room.name} ${new Date().toLocaleDateString()}`,
+                roomId: room.id,
+                bpm,
+                numBars,
+                grid: gridState,
+                samples: sampleData,
+                chat: chatData,
+            });
+
+            setProjectName('');
+            setProjectStatus(`Saved “${data.project.name}”.`);
+            await refreshProjects();
+        } catch (err) {
+            setProjectStatus(err.message);
+        } finally {
+            setProjectBusy(false);
+        }
+    };
+
+    const handleLoadProject = async (projectId) => {
+        setProjectBusy(true);
+        setProjectStatus('');
+        try {
+            const data = await loadProject(BACKEND_URL, token, projectId);
+            setRestoredChat(data.project.chat?.length ? data.project.chat : null);
+            await applyProject(data.project);
+            setProjectStatus(`Loaded “${data.project.name}”.`);
+        } catch (err) {
+            setProjectStatus(err.message);
+        } finally {
+            setProjectBusy(false);
+        }
+    };
+
+    const handleDeleteProject = async (projectId) => {
+        setProjectBusy(true);
+        setProjectStatus('');
+        try {
+            await deleteProject(BACKEND_URL, token, projectId);
+            setProjectStatus('Project deleted.');
+            await refreshProjects();
+        } catch (err) {
+            setProjectStatus(err.message);
+        } finally {
+            setProjectBusy(false);
+        }
+    };
+
+    const handleDownloadSong = async () => {
+        setProjectBusy(true);
+        setProjectStatus('');
+        try {
+            const fileName = await exportSongFile({
+                format: exportFormat,
+                fileName: room.name || `trellis-room-${room.id}`,
+                samples,
+                grid: gridState,
+                bpm,
+                numBars,
+                rows: gridDimension,
+                cols: gridDimension,
+                loopRange: isLoopMode ? loopRange : null,
+            });
+            setProjectStatus(`Downloaded ${fileName}.`);
+        } catch (err) {
+            setProjectStatus(err.message || 'Could not export audio.');
+        } finally {
+            setProjectBusy(false);
+        }
+    };
+
     const currentSample = samples.find(s => s.id === selectedSampleId);
 
     const selectedFamilyId = currentSample ? (currentSample.parentId || currentSample.id) : null;
@@ -335,13 +474,23 @@ export default function StudioRoom({ room, socket, onLeave }) {
                 <h1 className='main-title'>STUDIO: {room.name}</h1>
                 <div style={{display: 'flex', gap: '15px', alignItems: 'center'}}>
                     <HelpButton />
+                    {!isSignedIn && (
+                        <button
+                            className="settings-btn"
+                            onClick={() => setShowAuthModal(true)}
+                            title="Log in or create an account to save projects"
+                        >
+                            SIGN IN
+                        </button>
+                    )}
                     <button
                         className="settings-btn"
                         style={{display: 'flex', alignItems: 'center', gap: '8px', border: `1px solid ${userColor}`}}
-                        onClick={() => setShowProfile(true)}
+                        onClick={openProfile}
+                        title="Open user settings"
                     >
                         <div style={{width: '12px', height: '12px', borderRadius: '50%', backgroundColor: userColor}}/>
-                        {userName}
+                        {displayName}
                     </button>
                     <button className="settings-btn" onClick={onLeave}>← EXIT</button>
                 </div>
@@ -389,40 +538,161 @@ export default function StudioRoom({ room, socket, onLeave }) {
                 }}>
                     <div style={{
                         backgroundColor: '#1a1a1a', padding: '30px', borderRadius: '8px',
-                        border: '1px solid #333', width: '400px', maxWidth: '90%'
+                        border: '1px solid #333', width: '460px', maxWidth: '92%',
+                        maxHeight: '88vh', overflowY: 'auto'
                     }}>
+
+                        <div style={{display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '18px'}}>
+                            <h2 style={{margin: 0, color: '#f5820a', fontSize: '1.1rem'}}>USER SETTINGS</h2>
+                            <button
+                                onClick={() => setShowProfile(false)}
+                                style={{background: 'none', border: 'none', color: '#666', fontSize: '18px', cursor: 'pointer'}}
+                            >
+                                ✕
+                            </button>
+                        </div>
+
+                        <div style={{marginBottom: '10px', color: '#888', fontSize: '0.85rem'}}>
+                            {isSignedIn ? `Signed in as ${user?.email}` : 'Guest session — sign in to save projects.'}
+                        </div>
 
                         <div style={{marginBottom: '20px'}}>
                             <label style={{display: 'block', marginBottom: '8px', color: '#888', fontSize: '0.9rem'}}>
                                 Screen Name
                             </label>
-                            <input
-                                type="text"
-                                value={userName}
-                                onChange={(e) => setUserName(e.target.value)}
-                                style={{
-                                    width: '100%', padding: '10px', backgroundColor: '#0a0a0a',
-                                    border: '1px solid #444', color: '#fff', borderRadius: '4px'
-                                }}
-                            />
+                            <div style={{display: 'flex', gap: '8px'}}>
+                                <input
+                                    type="text"
+                                    value={nameDraft}
+                                    onChange={(e) => setNameDraftOverride(e.target.value)}
+                                    onKeyDown={(e) => e.key === 'Enter' && handleNameSave()}
+                                    style={{
+                                        flex: 1, padding: '10px', backgroundColor: '#0a0a0a',
+                                        border: '1px solid #444', color: '#fff', borderRadius: '4px'
+                                    }}
+                                />
+                                <button className="settings-btn" onClick={handleNameSave}>SAVE</button>
+                            </div>
                         </div>
 
+                        {/* Saved projects */}
                         <div style={{
-                            marginBottom: '20px',
-                            padding: '15px',
-                            backgroundColor: '#0a0a0a',
-                            borderRadius: '4px',
-                            border: '1px solid #222'
+                            marginBottom: '20px', padding: '15px', backgroundColor: '#0a0a0a',
+                            borderRadius: '4px', border: '1px solid #222'
                         }}>
-                            <p style={{margin: '0 0 10px 0', color: '#888', fontSize: '0.9rem'}}>Future Features</p>
-                            <ul style={{margin: 0, paddingLeft: '20px', color: '#555', fontSize: '0.85rem'}}>
-                                <li>Save room sounds and state</li>
-                                <li>Exported audio library</li>
-                                <li>Friends list & lobby tracking</li>
-                            </ul>
+                            <p style={{margin: '0 0 10px 0', color: '#888', fontSize: '0.9rem'}}>
+                                SAVED PROJECTS ({projects.length}/{projectLimit})
+                            </p>
+
+                            {isSignedIn ? (
+                                <>
+                                    <div style={{display: 'flex', gap: '8px', marginBottom: '10px'}}>
+                                        <input
+                                            type="text"
+                                            placeholder={`${room.name} ${new Date().toLocaleDateString()}`}
+                                            value={projectName}
+                                            onChange={(e) => setProjectName(e.target.value)}
+                                            maxLength={60}
+                                            style={{
+                                                flex: 1, padding: '8px', backgroundColor: '#000',
+                                                border: '1px solid #444', color: '#fff', borderRadius: '4px'
+                                            }}
+                                        />
+                                        <button className="settings-btn" onClick={handleSaveProject} disabled={projectBusy}>
+                                            SAVE
+                                        </button>
+                                    </div>
+
+                                    <label style={{display: 'flex', alignItems: 'center', gap: '8px', color: '#888', fontSize: '0.8rem', marginBottom: '12px'}}>
+                                        <input
+                                            type="checkbox"
+                                            checked={includeChat}
+                                            onChange={(e) => setIncludeChat(e.target.checked)}
+                                        />
+                                        Include chat messages
+                                    </label>
+
+                                    {projects.length === 0 ? (
+                                        <p style={{color: '#555', fontSize: '0.8rem', margin: 0}}>No projects saved yet.</p>
+                                    ) : (
+                                        <div style={{display: 'flex', flexDirection: 'column', gap: '8px'}}>
+                                            {projects.map(project => (
+                                                <div key={project.id} className="saved-project-row">
+                                                    <div style={{flex: 1, minWidth: 0}}>
+                                                        <div className="saved-project-name">{project.name}</div>
+                                                        <div className="saved-project-meta">
+                                                            {new Date(project.updatedAt).toLocaleString()} · {project.sampleCount} sample(s)
+                                                            {project.chatCount > 0 ? ` · ${project.chatCount} chat` : ''}
+                                                        </div>
+                                                    </div>
+                                                    <button
+                                                        className="settings-btn"
+                                                        onClick={() => handleLoadProject(project.id)}
+                                                        disabled={projectBusy}
+                                                    >
+                                                        LOAD
+                                                    </button>
+                                                    <button
+                                                        className="settings-btn saved-project-delete"
+                                                        onClick={() => handleDeleteProject(project.id)}
+                                                        disabled={projectBusy}
+                                                    >
+                                                        ×
+                                                    </button>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    )}
+                                </>
+                            ) : (
+                                <button
+                                    className="settings-btn"
+                                    style={{backgroundColor: '#f5820a', color: '#000', border: 'none'}}
+                                    onClick={() => setShowAuthModal(true)}
+                                >
+                                    SIGN IN TO SAVE
+                                </button>
+                            )}
                         </div>
 
-                        <div style={{display: 'flex', justifyContent: 'flex-end'}}>
+                        {/* Download the song */}
+                        <div style={{
+                            marginBottom: '20px', padding: '15px', backgroundColor: '#0a0a0a',
+                            borderRadius: '4px', border: '1px solid #222'
+                        }}>
+                            <p style={{margin: '0 0 10px 0', color: '#888', fontSize: '0.9rem'}}>DOWNLOAD SONG</p>
+                            <div style={{display: 'flex', gap: '8px', alignItems: 'center'}}>
+                                <select
+                                    value={exportFormat}
+                                    onChange={(e) => setExportFormat(e.target.value)}
+                                    className="group-select"
+                                    style={{padding: '8px', backgroundColor: '#000', border: '1px solid #444', color: '#fff', borderRadius: '4px'}}
+                                >
+                                    <option value="wav">WAV (lossless)</option>
+                                    <option value="mp3">MP3 (192 kbps)</option>
+                                </select>
+                                <button className="settings-btn" onClick={handleDownloadSong} disabled={projectBusy}>
+                                    {projectBusy ? 'WORKING…' : 'DOWNLOAD'}
+                                </button>
+                            </div>
+                            <p style={{margin: '8px 0 0', color: '#555', fontSize: '0.75rem'}}>
+                                Renders the board offline
+                                {isLoopMode && loopRange?.length === 2
+                                    ? ' (loop range only).'
+                                    : ` (${numBars} bar${numBars === 1 ? '' : 's'}).`}
+                            </p>
+                        </div>
+
+                        {projectStatus && (
+                            <p style={{margin: '0 0 15px 0', color: '#f1ad36', fontSize: '0.85rem'}}>{projectStatus}</p>
+                        )}
+
+                        <div style={{display: 'flex', justifyContent: 'space-between', gap: '10px'}}>
+                            {isSignedIn ? (
+                                <button className="settings-btn" onClick={handleSignOut}>LOG OUT</button>
+                            ) : (
+                                <button className="settings-btn" onClick={() => setShowAuthModal(true)}>SIGN IN</button>
+                            )}
                             <button
                                 className="settings-btn"
                                 onClick={() => setShowProfile(false)}
@@ -433,6 +703,19 @@ export default function StudioRoom({ room, socket, onLeave }) {
                         </div>
                     </div>
                 </div>
+            )}
+
+            {showAuthModal && (
+                <AuthModal
+                    backendUrl={BACKEND_URL}
+                    onClose={() => setShowAuthModal(false)}
+                    onLoginSuccess={(userData) => {
+                        signIn(userData);
+                        setShowAuthModal(false);
+                        setProjectStatus('Signed in.');
+                        refreshProjects(window.localStorage.getItem('trellis_token'));
+                    }}
+                />
             )}
 
 
@@ -635,6 +918,14 @@ export default function StudioRoom({ room, socket, onLeave }) {
                                     )}
                                 </div>
                             ))}
+                            <button
+                                className="add-bar-btn"
+                                onClick={handleDuplicateBar}
+                                title={`Duplicate bar ${displayBar + 1}`}
+                                style={{fontSize: '0.6rem', fontWeight: 'bold'}}
+                            >
+                                DUP
+                            </button>
                             <button className="add-bar-btn" onClick={addBar}>+</button>
                         </div>
                     </div>
@@ -721,7 +1012,14 @@ export default function StudioRoom({ room, socket, onLeave }) {
                     </div>
                 </div>
 
-                <ChatPanel socket={socket} roomName={roomName} userName={userName} userColor={userColor}/>
+                <ChatPanel
+                    socket={socket}
+                    roomName={roomName}
+                    userName={displayName}
+                    userColor={userColor}
+                    restoredMessages={restoredChat}
+                    onMessagesChange={handleChatMessages}
+                />
             </div>
         </div>
     );

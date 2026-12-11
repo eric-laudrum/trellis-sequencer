@@ -286,12 +286,57 @@ export const useSequencer = (
             setGridState(prevGrid => {
                 const extraPads = Array.from({ length: rows * cols }, () => ({
                     isActive: false,
-                    sampleId: null
+                    sampleIds: [],
+                    userId: null,
+                    holds: {}
                 }));
                 const newState = [...prevGrid, ...extraPads];
                 emitEvent('update-entire-grid', { grid: newState, numBars: newBars });
                 return newState;
             });
+            return newBars;
+        });
+    }, [rows, cols, emitEvent, setGridState]);
+
+    // Copy a whole bar (pads + holds that stay inside it) and insert the copy after it
+    const duplicateBar = useCallback((barIdx) => {
+        const stepsPerBar = rows * cols;
+
+        setNumBars(prevBars => {
+            const sourceBar = Math.max(0, Math.min(barIdx, prevBars - 1));
+            const newBars = prevBars + 1;
+
+            setGridState(prevGrid => {
+                const barStart = sourceBar * stepsPerBar;
+                const barEnd = barStart + stepsPerBar;
+
+                const copy = prevGrid.slice(barStart, barEnd).map((pad = {}) => {
+                    const holds = {};
+                    Object.entries(pad.holds || {}).forEach(([familyId, holdEnd]) => {
+                        // Only holds that finish inside the copied bar stay valid
+                        if (holdEnd >= barStart && holdEnd < barEnd) {
+                            holds[familyId] = holdEnd + stepsPerBar;
+                        }
+                    });
+
+                    return {
+                        ...pad,
+                        sampleIds: [...(pad.sampleIds || (pad.sampleId ? [pad.sampleId] : []))],
+                        holds,
+                        isActive: Boolean(pad.isActive)
+                    };
+                });
+
+                const newState = [
+                    ...prevGrid.slice(0, barEnd),
+                    ...copy,
+                    ...prevGrid.slice(barEnd)
+                ];
+
+                emitEvent('update-entire-grid', { grid: newState, numBars: newBars });
+                return newState;
+            });
+
             return newBars;
         });
     }, [rows, cols, emitEvent, setGridState]);
@@ -831,6 +876,39 @@ export const useSequencer = (
         }
     };
 
+    // Load a saved project into the room: samples, edits and placements
+    const applyProject = async (project) => {
+        if (!project) return;
+
+        stopAll();
+
+        // Replace the room's current samples with the saved ones
+        [...sampleRef.current].forEach(sample => {
+            const player = players.current[sample.id];
+            if (player) {
+                if (typeof player.stop === 'function') player.stop();
+                delete players.current[sample.id];
+            }
+            socket.emit('delete-sample', sample.id);
+        });
+        setSamples([]);
+        setSelectedSampleId(null);
+
+        for (const sample of project.samples || []) {
+            await addNewPlayer(sample);
+            socket.emit('share-sample', { roomId: roomName, sampleData: sample });
+        }
+
+        if (Array.isArray(project.grid) && project.grid.length > 0) {
+            const nextBars = project.numBars || 1;
+            setGridState(project.grid);
+            setNumBars(nextBars);
+            emitEvent('update-entire-grid', { grid: project.grid, numBars: nextBars });
+        }
+
+        if (project.bpm) updateBpmGlobal(project.bpm);
+    };
+
     // Derived State
     const currentBarIdx = activeStep === -1 ? 0 : Math.floor(activeStep / (rows * cols));
 
@@ -855,12 +933,14 @@ export const useSequencer = (
         togglePlayback,
         setSelectedSampleId,
         addBar,
+        duplicateBar,
         deleteBar,
         stopAll,
         duplicateSample,
         deleteSample,
         tapBpm,
         loadFile,
+        applyProject,
         setBpm: updateBpmGlobal,
         setChokeGroup,
         setSampleStart,

@@ -5,11 +5,11 @@ const verifyToken = (req, res, next) => {
     const authHeader = req.header('Authorization');
 
     if (!authHeader) {
-        return res.status.json({ error: 'Authorization Failed. No token provided.' });
+        return res.status(401).json({ error: 'Authorization Failed. No token provided.' });
     }
 
     // Extract token
-    const token = authHeader.split('Bearer ')[1];
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
 
     try{
         // Verify token & attach user ID to request
@@ -17,7 +17,7 @@ const verifyToken = (req, res, next) => {
         req.user = verified;
         next();
     } catch(e){
-        res.status(400).json({ error: 'Unable to verify token' });
+        res.status(401).json({ error: 'Unable to verify token' });
     }
 };
 

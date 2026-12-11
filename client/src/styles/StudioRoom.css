@@ -787,3 +787,32 @@ h1.main-title {
     .tool-toggle-group { gap: 2px; }
     .tool-btn { padding: 2px 6px; }
 }
+
+/* ----- User settings popup ----- */
+.saved-project-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px;
+    background: rgba(255, 255, 255, 0.03);
+    border: 1px solid #222;
+    border-radius: 4px;
+}
+
+.saved-project-name {
+    font-size: 0.85rem;
+    color: #eee;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.saved-project-meta {
+    font-size: 0.7rem;
+    color: #666;
+}
+
+.saved-project-delete {
+    color: #ff4444;
+    border-color: #552222;
+}
