@@ -265,8 +265,9 @@ export default function StudioRoom({ room, socket, onLeave }) {
             const next = [...prev];
             const pad = next[index] || { isActive: false, sampleIds: [], userId: null };
 
-            let currentIds = pad.sampleIds || [];
-            if (pad.sampleId && currentIds.length === 0) currentIds = [pad.sampleId];
+            // Ignore legacy junk ids (older rooms stored an empty array as sampleId)
+            let currentIds = (pad.sampleIds || []).filter(id => typeof id === 'string' && id);
+            if (currentIds.length === 0 && typeof pad.sampleId === 'string') currentIds = [pad.sampleId];
 
             let newIds = [...currentIds];
             const updatedPad = { ...pad };
@@ -302,8 +303,8 @@ export default function StudioRoom({ room, socket, onLeave }) {
             const next = [...prev];
             const pad = next[index] || { isActive: false, sampleIds: [], userId: null };
 
-            let currentIds = pad.sampleIds || [];
-            if (pad.sampleId && currentIds.length === 0) currentIds = [pad.sampleId];
+            let currentIds = (pad.sampleIds || []).filter(id => typeof id === 'string' && id);
+            if (currentIds.length === 0 && typeof pad.sampleId === 'string') currentIds = [pad.sampleId];
 
             if (currentIds.includes(sampleId)) return prev;
 
@@ -959,13 +960,14 @@ export default function StudioRoom({ room, socket, onLeave }) {
                                         gridState={visiblePads}
                                         activeStep={currentBarIdx === displayBar ? activeStep % padCount : -1}
                                         onToggle={(localIdx) => handleToggle(localIdx + startIndex)}
-                                        onMovePad={(sourceLocalIdx, targetLocalIdx) => movePad(sourceLocalIdx + startIndex, targetLocalIdx + startIndex)}
+                                        onMovePad={(sourceLocalIdx, targetLocalIdx) => movePad(sourceLocalIdx + startIndex, targetLocalIdx + startIndex, selectedFamilyId)}
                                         padCount={padCount}
                                         samples={samples}
                                         selectedFamilyId={selectedFamilyId}
                                         onSetHold={(startIdx, endIdx, famId) => setPadHold(startIdx + startIndex, endIdx + startIndex, famId)}
                                         onDropSample={(sampleId, localIdx) => handleDropSample(sampleId, localIdx + startIndex)}
                                         localLoopRange={localLoopRange}
+                                        padOffset={startIndex}
                                     />
                                 );
                             })()}

@@ -1,7 +1,7 @@
 import React, {useRef, useState} from 'react';
 import '../styles/TrellisGrid.css';
 
-const TrellisGrid = ({ gridState, onToggle, activeStep, padCount, samples, selectedFamilyId, onSetHold, onMovePad, onDropSample, localLoopRange }) => {
+const TrellisGrid = ({ gridState, onToggle, activeStep, padCount, samples, selectedFamilyId, onSetHold, onMovePad, onDropSample, localLoopRange, padOffset = 0 }) => {
     const cols = Math.sqrt(padCount);
     const rows = cols;
 
@@ -33,17 +33,22 @@ const TrellisGrid = ({ gridState, onToggle, activeStep, padCount, samples, selec
     if (selectedFamilyId) {
         gridState.forEach((cell, startIdx) => {
             const holdEnd = cell.holds?.[selectedFamilyId];
-            if (holdEnd !== undefined && getSeqStep(holdEnd) > getSeqStep(startIdx)) {
-                const startSampleId = cell.sampleIds?.find(id => samples.find(x => x.id === id && (x.id === selectedFamilyId || x.parentId === selectedFamilyId)));
-                const startSample = samples.find(s => s.id === startSampleId);
+            if (holdEnd === undefined) return;
 
-                holdsToDraw.push({
-                    start: startIdx,
-                    end: holdEnd,
-                    color: startSample?.color || '#fff',
-                    isPreview: false
-                });
-            }
+            // Holds store absolute pad indexes, so only draw the ones ending in this bar
+            const endIdx = holdEnd - padOffset;
+            if (endIdx < 0 || endIdx >= gridState.length) return;
+            if (getSeqStep(endIdx) <= getSeqStep(startIdx)) return;
+
+            const startSampleId = cell.sampleIds?.find(id => samples.find(x => x.id === id && (x.id === selectedFamilyId || x.parentId === selectedFamilyId)));
+            const startSample = samples.find(s => s.id === startSampleId);
+
+            holdsToDraw.push({
+                start: startIdx,
+                end: endIdx,
+                color: startSample?.color || '#fff',
+                isPreview: false
+            });
         });
     }
 
@@ -175,7 +180,8 @@ const TrellisGrid = ({ gridState, onToggle, activeStep, padCount, samples, selec
             >
                 {gridState.map((cell, i) => {
                         const isPlaying = activeStep === i;
-                        const currentIds = cell.sampleIds || (cell.sampleId ? [cell.sampleId] : []);
+                        const padIds = (cell.sampleIds || []).filter(id => typeof id === 'string' && id);
+                        const currentIds = padIds.length > 0 ? padIds : (typeof cell.sampleId === 'string' ? [cell.sampleId] : []);
 
                         const familySamples = currentIds
                             .map(id => samples.find(s => s.id === id))

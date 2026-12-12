@@ -32,7 +32,6 @@ export const useSequencer = (
     const [activeStep, setActiveStep] = useState(-1);
     const [isPlaying, setIsPlaying] = useState(false);
     const [bpm, setBpm] = useState(120);
-    const [numBars, setNumBars] = useState(1);
     const [lastTriggerTime, setLastTriggerTime] = useState(0);
     const [deleteMode, setDeleteMode] = useState(false);
 
@@ -69,6 +68,20 @@ export const useSequencer = (
         return barOffset + (domRow * cols) + col;
     }, [rows, cols]);
 
+
+    const stepsPerBar = rows * cols;
+    // Derived from the pad array so the bar count can never drift from the grid length
+    const numBars = Math.max(1, Math.ceil((gridState?.length || stepsPerBar) / stepsPerBar));
+
+    // Single place to write the whole grid (pads and bar count always stay in sync)
+    const commitGrid = useCallback((nextGrid) => {
+        gridRef.current = nextGrid;
+        setGridState(nextGrid);
+        emitEvent('update-entire-grid', {
+            grid: nextGrid,
+            numBars: Math.max(1, Math.ceil(nextGrid.length / stepsPerBar))
+        });
+    }, [emitEvent, setGridState, stepsPerBar]);
 
     // Sync refs for audio engine
     useEffect(() => { gridRef.current = gridState; }, [gridState]);
@@ -136,29 +149,66 @@ export const useSequencer = (
         loadStockSounds();
     }, []);
     */}
-    const movePad = useCallback((sourceIndex, targetIndex) => {
+    // Move only the selected sample family from one pad to another; other samples stay put
+    const movePad = useCallback((sourceIndex, targetIndex, familyId = null) => {
         if (sourceIndex === targetIndex) return;
 
-        setGridState(prev => {
-            const next = [...prev];
-            const sourcePad = next[sourceIndex];
+        const current = gridRef.current;
+        const sourcePad = current[sourceIndex];
+        if (!sourcePad || !sourcePad.isActive) return;
 
-            // Don't do anything if the pad is empty
-            if (!sourcePad || !sourcePad.isActive) return prev;
+        const readIds = (pad) => (pad?.sampleIds || []).filter(id => typeof id === 'string' && id);
+        const sourceIds = readIds(sourcePad);
+        const targetPad = current[targetIndex] || { isActive: false, sampleIds: [], userId: null, holds: {} };
+        const targetIds = readIds(targetPad);
 
-            const clearedSourcePad = { isActive: false, sampleIds: [], userId: null, holds: {} };
-            const newTargetPad = { ...sourcePad };
+        const belongsToFamily = (id) => {
+            if (!familyId) return true;
+            if (id === familyId) return true;
+            const sample = sampleRef.current.find(s => s.id === id);
+            return Boolean(sample && (sample.id === familyId || sample.parentId === familyId));
+        };
 
-            next[sourceIndex] = clearedSourcePad;
-            next[targetIndex] = newTargetPad;
+        const movingIds = sourceIds.filter(belongsToFamily);
+        if (movingIds.length === 0) return;
 
-            // Emit two toggle events to sync the move to other players in the room
-            emitEvent('pad-toggle', { index: sourceIndex, newState: clearedSourcePad });
-            emitEvent('pad-toggle', { index: targetIndex, newState: newTargetPad });
+        const remainingIds = sourceIds.filter(id => !belongsToFamily(id));
 
-            return next;
+        // Holds are stored on the pad where the sample starts, so they move with it
+        const remainingHolds = { ...(sourcePad.holds || {}) };
+        const movedHolds = {};
+        Object.keys(remainingHolds).forEach(id => {
+            if (!belongsToFamily(id)) return;
+            const holdEnd = remainingHolds[id];
+            delete remainingHolds[id];
+            if (holdEnd > targetIndex) movedHolds[id] = holdEnd;
         });
-    }, [setGridState, emitEvent]);
+
+        const nextSourcePad = {
+            ...sourcePad,
+            sampleIds: remainingIds,
+            isActive: remainingIds.length > 0,
+            userId: remainingIds.length > 0 ? sourcePad.userId : null,
+            holds: remainingHolds
+        };
+
+        const nextTargetPad = {
+            ...targetPad,
+            sampleIds: [...targetIds, ...movingIds.filter(id => !targetIds.includes(id))],
+            isActive: true,
+            userId: socket.id,
+            holds: { ...(targetPad.holds || {}), ...movedHolds }
+        };
+
+        const next = [...current];
+        next[sourceIndex] = nextSourcePad;
+        next[targetIndex] = nextTargetPad;
+
+        gridRef.current = next;
+        setGridState(next);
+        emitEvent('pad-toggle', { index: sourceIndex, newState: nextSourcePad });
+        emitEvent('pad-toggle', { index: targetIndex, newState: nextTargetPad });
+    }, [emitEvent, setGridState, socket]);
 
     const triggerSample = useCallback((sampleIdOrArray, time, stepIndex) => {
         const ids = Array.isArray(sampleIdOrArray) ? sampleIdOrArray : [sampleIdOrArray];
@@ -280,81 +330,79 @@ export const useSequencer = (
         emitEvent('bpm-change', clamped);
     };
 
-    const addBar = useCallback(() => {
-        setNumBars(prevBars => {
-            const newBars = prevBars + 1;
-            setGridState(prevGrid => {
-                const extraPads = Array.from({ length: rows * cols }, () => ({
-                    isActive: false,
-                    sampleIds: [],
-                    userId: null,
-                    holds: {}
-                }));
-                const newState = [...prevGrid, ...extraPads];
-                emitEvent('update-entire-grid', { grid: newState, numBars: newBars });
-                return newState;
-            });
-            return newBars;
+    const blankPad = () => ({ isActive: false, sampleIds: [], userId: null, holds: {} });
+
+    // Holds store absolute pad indexes, so they must move when bars are inserted or removed
+    const shiftHoldsAfter = useCallback((pad, fromIndex, delta) => {
+        if (!pad?.holds || Object.keys(pad.holds).length === 0) return pad;
+
+        const holds = {};
+        Object.entries(pad.holds).forEach(([familyId, holdEnd]) => {
+            holds[familyId] = holdEnd >= fromIndex ? holdEnd + delta : holdEnd;
         });
-    }, [rows, cols, emitEvent, setGridState]);
+        return { ...pad, holds };
+    }, []);
+
+    const addBar = useCallback(() => {
+        const extraPads = Array.from({ length: rows * cols }, blankPad);
+        commitGrid([...gridRef.current, ...extraPads]);
+    }, [rows, cols, commitGrid]);
 
     // Copy a whole bar (pads + holds that stay inside it) and insert the copy after it
     const duplicateBar = useCallback((barIdx) => {
-        const stepsPerBar = rows * cols;
+        const current = gridRef.current;
+        const barCount = Math.max(1, Math.ceil(current.length / stepsPerBar));
+        const sourceBar = Math.max(0, Math.min(barIdx, barCount - 1));
+        const barStart = sourceBar * stepsPerBar;
+        const barEnd = barStart + stepsPerBar;
 
-        setNumBars(prevBars => {
-            const sourceBar = Math.max(0, Math.min(barIdx, prevBars - 1));
-            const newBars = prevBars + 1;
-
-            setGridState(prevGrid => {
-                const barStart = sourceBar * stepsPerBar;
-                const barEnd = barStart + stepsPerBar;
-
-                const copy = prevGrid.slice(barStart, barEnd).map((pad = {}) => {
-                    const holds = {};
-                    Object.entries(pad.holds || {}).forEach(([familyId, holdEnd]) => {
-                        // Only holds that finish inside the copied bar stay valid
-                        if (holdEnd >= barStart && holdEnd < barEnd) {
-                            holds[familyId] = holdEnd + stepsPerBar;
-                        }
-                    });
-
-                    return {
-                        ...pad,
-                        sampleIds: [...(pad.sampleIds || (pad.sampleId ? [pad.sampleId] : []))],
-                        holds,
-                        isActive: Boolean(pad.isActive)
-                    };
-                });
-
-                const newState = [
-                    ...prevGrid.slice(0, barEnd),
-                    ...copy,
-                    ...prevGrid.slice(barEnd)
-                ];
-
-                emitEvent('update-entire-grid', { grid: newState, numBars: newBars });
-                return newState;
+        const copy = current.slice(barStart, barEnd).map((pad = {}) => {
+            const holds = {};
+            Object.entries(pad.holds || {}).forEach(([familyId, holdEnd]) => {
+                // Only holds that finish inside the copied bar stay valid
+                if (holdEnd >= barStart && holdEnd < barEnd) {
+                    holds[familyId] = holdEnd + stepsPerBar;
+                }
             });
 
-            return newBars;
+            return {
+                ...pad,
+                sampleIds: [...(pad.sampleIds || [])],
+                holds,
+                isActive: Boolean(pad.isActive)
+            };
         });
-    }, [rows, cols, emitEvent, setGridState]);
+
+        commitGrid([
+            ...current.slice(0, barEnd).map(pad => shiftHoldsAfter(pad, barEnd, stepsPerBar)),
+            ...copy,
+            ...current.slice(barEnd).map(pad => shiftHoldsAfter(pad, barEnd, stepsPerBar))
+        ]);
+    }, [commitGrid, shiftHoldsAfter, stepsPerBar]);
 
     const deleteBar = useCallback((barIdx) => {
-        setNumBars(prevBars => {
-            if (prevBars <= 1) return prevBars;
-            const newBars = prevBars - 1;
-            setGridState(prevGrid => {
-                const stepsPerBar = rows * cols;
-                const newState = [...prevGrid];
-                newState.splice(barIdx * stepsPerBar, stepsPerBar);
-                emitEvent('update-entire-grid', { grid: newState, numBars: newBars });
-                return newState;
+        const current = gridRef.current;
+        const barCount = Math.max(1, Math.ceil(current.length / stepsPerBar));
+        if (barCount <= 1) return;
+
+        const bar = Math.max(0, Math.min(barIdx, barCount - 1));
+        const removedStart = bar * stepsPerBar;
+        const removedEnd = removedStart + stepsPerBar;
+
+        const remaining = [...current.slice(0, removedStart), ...current.slice(removedEnd)];
+
+        commitGrid(remaining.map(pad => {
+            if (!pad?.holds) return pad;
+
+            const holds = {};
+            Object.entries(pad.holds).forEach(([familyId, holdEnd]) => {
+                // Drop holds that finished inside the deleted bar
+                if (holdEnd >= removedStart && holdEnd < removedEnd) return;
+                holds[familyId] = holdEnd >= removedEnd ? holdEnd - stepsPerBar : holdEnd;
             });
-            return newBars;
-        });
-    }, [rows, cols, emitEvent, setGridState]);
+            return { ...pad, holds };
+        }));
+    }, [commitGrid, stepsPerBar]);
 
     const deleteSample = useCallback((sampleId) => {
         setSamples(prev => prev.filter(s => s.id !== sampleId));
@@ -366,16 +414,15 @@ export const useSequencer = (
 
         setGridState(prevGrid => {
             const newGrid = prevGrid.map(pad => {
-                const currentIds = pad.sampleIds || [];
-                if (currentIds.includes(sampleId)) {
-                    const newIds = currentIds.filter(id => id !== sampleId);
-                    return {
-                        ...pad,
-                        sampleIds: newIds,
-                        isActive: newIds.length > 0
-                    };
-                }
-                return pad;
+                const currentIds = (pad.sampleIds || []).filter(id => typeof id === 'string' && id);
+                if (!currentIds.includes(sampleId) && currentIds.length === (pad.sampleIds || []).length) return pad;
+
+                const newIds = currentIds.filter(id => id !== sampleId);
+                return {
+                    ...pad,
+                    sampleIds: newIds,
+                    isActive: newIds.length > 0
+                };
             });
 
             emitEvent('update-entire-grid', { grid: newGrid, numBars });
@@ -627,10 +674,9 @@ export const useSequencer = (
             setBpm(newBpm);
         });
 
-        socket.on('sync-entire-grid', ({ grid, numBars: remoteBars }) => {
+        socket.on('sync-entire-grid', ({ grid }) => {
             if (!shouldIgnoreServer()) {
                 setGridState(grid);
-                setNumBars(remoteBars);
             }
         });
 
@@ -679,7 +725,6 @@ export const useSequencer = (
                 }
             }
             if (data.grid) setGridState(data.grid);
-            if (data.numBars) setNumBars(data.numBars);
             if (data.bpm) setBpm(data.bpm);
         });
 
@@ -900,9 +945,9 @@ export const useSequencer = (
         }
 
         if (Array.isArray(project.grid) && project.grid.length > 0) {
-            const nextBars = project.numBars || 1;
+            const nextBars = Math.max(1, Math.ceil(project.grid.length / stepsPerBar));
+            gridRef.current = project.grid;
             setGridState(project.grid);
-            setNumBars(nextBars);
             emitEvent('update-entire-grid', { grid: project.grid, numBars: nextBars });
         }
 

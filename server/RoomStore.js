@@ -28,7 +28,7 @@ class RoomStore {
             hostId,
             members: new Set([hostId]),
             pendingRequests: new Map(),
-            grid: Array.from({ length: 64 }, () => ({ isActive: false, sampleId: [] })),
+            grid: Array.from({ length: 64 }, () => ({ isActive: false, sampleIds: [], userId: null, holds: {} })),
             bpm: 88,
             samples: [],
             numBars: 1,
