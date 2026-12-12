@@ -14,6 +14,7 @@ const app = express();
 const server = http.createServer(app);
 
 const authRoute = require('./routes/authRoutes');
+const projectRoute = require('./routes/projectRoutes');
 
 // Configure Cloudinary
 cloudinary.config({
@@ -43,7 +44,7 @@ mongoose.connect(process.env.MONGO_URI)
 
 // App Middleware
 app.use(cors({ origin: true, credentials: true }));
-app.use(express.json());
+app.use(express.json({ limit: '1mb' }));
 app.use((req, res, next) => {
     res.setHeader('ngrok-skip-browser-warning', 'true');
     next();
@@ -52,6 +53,7 @@ app.use((req, res, next) => {
 
 // API Routes
 app.use('/api/user', authRoute);
+app.use('/api/projects', projectRoute);
 
 app.post('/upload-sample', upload.single('file'), (req, res) => {
     if (!req.file) {
@@ -199,7 +201,8 @@ io.on('connection', (socket) => {
         socket.emit('initial-state', {
             grid: room.grid,
             bpm: room.bpm,
-            samples: room.samples,
+            // Never hand out the same sample id twice
+            samples: [...new Map(room.samples.filter(s => s?.id).map(s => [s.id, s])).values()],
             numBars: room.numBars,
         });
     });
@@ -285,8 +288,16 @@ io.on('connection', (socket) => {
 
     socket.on('share-sample', ({ roomId, sampleData }) => {
         const room = isMemberOf(socket, roomId);
-        if (!room || !sampleData) return;
-        room.samples.push(sampleData);
+        if (!room || !sampleData?.id) return;
+
+        // One entry per sample id: re-shares update instead of stacking duplicates
+        const existingIndex = room.samples.findIndex(s => s.id === sampleData.id);
+        if (existingIndex >= 0) {
+            room.samples[existingIndex] = sampleData;
+        } else {
+            room.samples.push(sampleData);
+        }
+
         socket.to(roomId).emit('download-sample', sampleData);
     });
 

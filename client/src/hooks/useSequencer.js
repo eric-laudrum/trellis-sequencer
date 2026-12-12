@@ -32,12 +32,12 @@ export const useSequencer = (
     const [activeStep, setActiveStep] = useState(-1);
     const [isPlaying, setIsPlaying] = useState(false);
     const [bpm, setBpm] = useState(120);
-    const [numBars, setNumBars] = useState(1);
     const [lastTriggerTime, setLastTriggerTime] = useState(0);
     const [deleteMode, setDeleteMode] = useState(false);
 
     const players = useRef({});
     const sampleRef = useRef([]);
+    const loadingSampleIds = useRef(new Set());
     const gridRef = useRef(gridState);
     const lastTriggerRef = useRef({ time: 0, offset: 0 });
     const bpmRef = useRef(bpm);
@@ -69,6 +69,74 @@ export const useSequencer = (
         return barOffset + (domRow * cols) + col;
     }, [rows, cols]);
 
+
+    const stepsPerBar = rows * cols;
+    // Derived from the pad array so the bar count can never drift from the grid length
+    const numBars = Math.max(1, Math.ceil((gridState?.length || stepsPerBar) / stepsPerBar));
+
+    // Single place to write the whole grid (pads and bar count always stay in sync)
+    const commitGrid = useCallback((nextGrid) => {
+        gridRef.current = nextGrid;
+        setGridState(nextGrid);
+        emitEvent('update-entire-grid', {
+            grid: nextGrid,
+            numBars: Math.max(1, Math.ceil(nextGrid.length / stepsPerBar))
+        });
+    }, [emitEvent, setGridState, stepsPerBar]);
+
+    // Keep exactly one library entry per sample id (rooms can resend the same sample on join)
+    const upsertSample = useCallback((sampleData) => {
+        if (!sampleData?.id) return;
+
+        setSamples(prev => {
+            const index = prev.findIndex(s => s.id === sampleData.id);
+            if (index === -1) return [...prev, sampleData];
+
+            const next = [...prev];
+            next[index] = { ...next[index], ...sampleData };
+            return next;
+        });
+    }, []);
+
+    // Loads one sample into the audio engine and the library exactly once
+    const addNewPlayer = useCallback(async (sampleData) => {
+        if (!sampleData?.id) return;
+        // Bail if this sample is already loaded or loading (a room resend must not duplicate it)
+        if (players.current[sampleData.id] || loadingSampleIds.current.has(sampleData.id)) return;
+
+        loadingSampleIds.current.add(sampleData.id);
+
+        try {
+            console.log(`[AUDIO] Decoding buffer for: ${sampleData.name} ...`);
+            const startTime = performance.now();
+
+            const newPlayer = new Tone.Player().toDestination();
+            await newPlayer.load(sampleData.url);
+
+            newPlayer.url = sampleData.url;
+
+            players.current[sampleData.id] = newPlayer;
+
+            const duration = (performance.now() - startTime).toFixed(2);
+            console.log(`[AUDIO] ${sampleData.name} ready! Load time: ${duration}ms`);
+
+            upsertSample({
+                ...sampleData,
+                buffer: newPlayer.buffer,
+                startTime: sampleData.startTime !== undefined ? sampleData.startTime : 0,
+                endTime: sampleData.endTime !== undefined ? sampleData.endTime : newPlayer.buffer.duration * 1000,
+                chokeGroup: sampleData.chokeGroup || "none",
+                color: sampleData.color || '#f5820a'
+            });
+        } catch (err) {
+            console.error(`[AUDIO] Failed to load ${sampleData.url}:`, err);
+
+            alert(`Audio Decode Error: ${err.message}`);
+
+        } finally {
+            loadingSampleIds.current.delete(sampleData.id);
+        }
+    }, [upsertSample]);
 
     // Sync refs for audio engine
     useEffect(() => { gridRef.current = gridState; }, [gridState]);
@@ -136,29 +204,66 @@ export const useSequencer = (
         loadStockSounds();
     }, []);
     */}
-    const movePad = useCallback((sourceIndex, targetIndex) => {
+    // Move only the selected sample family from one pad to another; other samples stay put
+    const movePad = useCallback((sourceIndex, targetIndex, familyId = null) => {
         if (sourceIndex === targetIndex) return;
 
-        setGridState(prev => {
-            const next = [...prev];
-            const sourcePad = next[sourceIndex];
+        const current = gridRef.current;
+        const sourcePad = current[sourceIndex];
+        if (!sourcePad || !sourcePad.isActive) return;
 
-            // Don't do anything if the pad is empty
-            if (!sourcePad || !sourcePad.isActive) return prev;
+        const readIds = (pad) => (pad?.sampleIds || []).filter(id => typeof id === 'string' && id);
+        const sourceIds = readIds(sourcePad);
+        const targetPad = current[targetIndex] || { isActive: false, sampleIds: [], userId: null, holds: {} };
+        const targetIds = readIds(targetPad);
 
-            const clearedSourcePad = { isActive: false, sampleIds: [], userId: null, holds: {} };
-            const newTargetPad = { ...sourcePad };
+        const belongsToFamily = (id) => {
+            if (!familyId) return true;
+            if (id === familyId) return true;
+            const sample = sampleRef.current.find(s => s.id === id);
+            return Boolean(sample && (sample.id === familyId || sample.parentId === familyId));
+        };
 
-            next[sourceIndex] = clearedSourcePad;
-            next[targetIndex] = newTargetPad;
+        const movingIds = sourceIds.filter(belongsToFamily);
+        if (movingIds.length === 0) return;
 
-            // Emit two toggle events to sync the move to other players in the room
-            emitEvent('pad-toggle', { index: sourceIndex, newState: clearedSourcePad });
-            emitEvent('pad-toggle', { index: targetIndex, newState: newTargetPad });
+        const remainingIds = sourceIds.filter(id => !belongsToFamily(id));
 
-            return next;
+        // Holds are stored on the pad where the sample starts, so they move with it
+        const remainingHolds = { ...(sourcePad.holds || {}) };
+        const movedHolds = {};
+        Object.keys(remainingHolds).forEach(id => {
+            if (!belongsToFamily(id)) return;
+            const holdEnd = remainingHolds[id];
+            delete remainingHolds[id];
+            if (holdEnd > targetIndex) movedHolds[id] = holdEnd;
         });
-    }, [setGridState, emitEvent]);
+
+        const nextSourcePad = {
+            ...sourcePad,
+            sampleIds: remainingIds,
+            isActive: remainingIds.length > 0,
+            userId: remainingIds.length > 0 ? sourcePad.userId : null,
+            holds: remainingHolds
+        };
+
+        const nextTargetPad = {
+            ...targetPad,
+            sampleIds: [...targetIds, ...movingIds.filter(id => !targetIds.includes(id))],
+            isActive: true,
+            userId: socket.id,
+            holds: { ...(targetPad.holds || {}), ...movedHolds }
+        };
+
+        const next = [...current];
+        next[sourceIndex] = nextSourcePad;
+        next[targetIndex] = nextTargetPad;
+
+        gridRef.current = next;
+        setGridState(next);
+        emitEvent('pad-toggle', { index: sourceIndex, newState: nextSourcePad });
+        emitEvent('pad-toggle', { index: targetIndex, newState: nextTargetPad });
+    }, [emitEvent, setGridState, socket]);
 
     const triggerSample = useCallback((sampleIdOrArray, time, stepIndex) => {
         const ids = Array.isArray(sampleIdOrArray) ? sampleIdOrArray : [sampleIdOrArray];
@@ -280,36 +385,79 @@ export const useSequencer = (
         emitEvent('bpm-change', clamped);
     };
 
-    const addBar = useCallback(() => {
-        setNumBars(prevBars => {
-            const newBars = prevBars + 1;
-            setGridState(prevGrid => {
-                const extraPads = Array.from({ length: rows * cols }, () => ({
-                    isActive: false,
-                    sampleId: null
-                }));
-                const newState = [...prevGrid, ...extraPads];
-                emitEvent('update-entire-grid', { grid: newState, numBars: newBars });
-                return newState;
-            });
-            return newBars;
+    const blankPad = () => ({ isActive: false, sampleIds: [], userId: null, holds: {} });
+
+    // Holds store absolute pad indexes, so they must move when bars are inserted or removed
+    const shiftHoldsAfter = useCallback((pad, fromIndex, delta) => {
+        if (!pad?.holds || Object.keys(pad.holds).length === 0) return pad;
+
+        const holds = {};
+        Object.entries(pad.holds).forEach(([familyId, holdEnd]) => {
+            holds[familyId] = holdEnd >= fromIndex ? holdEnd + delta : holdEnd;
         });
-    }, [rows, cols, emitEvent, setGridState]);
+        return { ...pad, holds };
+    }, []);
+
+    const addBar = useCallback(() => {
+        const extraPads = Array.from({ length: rows * cols }, blankPad);
+        commitGrid([...gridRef.current, ...extraPads]);
+    }, [rows, cols, commitGrid]);
+
+    // Copy a whole bar (pads + holds that stay inside it) and insert the copy after it
+    const duplicateBar = useCallback((barIdx) => {
+        const current = gridRef.current;
+        const barCount = Math.max(1, Math.ceil(current.length / stepsPerBar));
+        const sourceBar = Math.max(0, Math.min(barIdx, barCount - 1));
+        const barStart = sourceBar * stepsPerBar;
+        const barEnd = barStart + stepsPerBar;
+
+        const copy = current.slice(barStart, barEnd).map((pad = {}) => {
+            const holds = {};
+            Object.entries(pad.holds || {}).forEach(([familyId, holdEnd]) => {
+                // Only holds that finish inside the copied bar stay valid
+                if (holdEnd >= barStart && holdEnd < barEnd) {
+                    holds[familyId] = holdEnd + stepsPerBar;
+                }
+            });
+
+            return {
+                ...pad,
+                sampleIds: [...(pad.sampleIds || [])],
+                holds,
+                isActive: Boolean(pad.isActive)
+            };
+        });
+
+        commitGrid([
+            ...current.slice(0, barEnd).map(pad => shiftHoldsAfter(pad, barEnd, stepsPerBar)),
+            ...copy,
+            ...current.slice(barEnd).map(pad => shiftHoldsAfter(pad, barEnd, stepsPerBar))
+        ]);
+    }, [commitGrid, shiftHoldsAfter, stepsPerBar]);
 
     const deleteBar = useCallback((barIdx) => {
-        setNumBars(prevBars => {
-            if (prevBars <= 1) return prevBars;
-            const newBars = prevBars - 1;
-            setGridState(prevGrid => {
-                const stepsPerBar = rows * cols;
-                const newState = [...prevGrid];
-                newState.splice(barIdx * stepsPerBar, stepsPerBar);
-                emitEvent('update-entire-grid', { grid: newState, numBars: newBars });
-                return newState;
+        const current = gridRef.current;
+        const barCount = Math.max(1, Math.ceil(current.length / stepsPerBar));
+        if (barCount <= 1) return;
+
+        const bar = Math.max(0, Math.min(barIdx, barCount - 1));
+        const removedStart = bar * stepsPerBar;
+        const removedEnd = removedStart + stepsPerBar;
+
+        const remaining = [...current.slice(0, removedStart), ...current.slice(removedEnd)];
+
+        commitGrid(remaining.map(pad => {
+            if (!pad?.holds) return pad;
+
+            const holds = {};
+            Object.entries(pad.holds).forEach(([familyId, holdEnd]) => {
+                // Drop holds that finished inside the deleted bar
+                if (holdEnd >= removedStart && holdEnd < removedEnd) return;
+                holds[familyId] = holdEnd >= removedEnd ? holdEnd - stepsPerBar : holdEnd;
             });
-            return newBars;
-        });
-    }, [rows, cols, emitEvent, setGridState]);
+            return { ...pad, holds };
+        }));
+    }, [commitGrid, stepsPerBar]);
 
     const deleteSample = useCallback((sampleId) => {
         setSamples(prev => prev.filter(s => s.id !== sampleId));
@@ -321,16 +469,15 @@ export const useSequencer = (
 
         setGridState(prevGrid => {
             const newGrid = prevGrid.map(pad => {
-                const currentIds = pad.sampleIds || [];
-                if (currentIds.includes(sampleId)) {
-                    const newIds = currentIds.filter(id => id !== sampleId);
-                    return {
-                        ...pad,
-                        sampleIds: newIds,
-                        isActive: newIds.length > 0
-                    };
-                }
-                return pad;
+                const currentIds = (pad.sampleIds || []).filter(id => typeof id === 'string' && id);
+                if (!currentIds.includes(sampleId) && currentIds.length === (pad.sampleIds || []).length) return pad;
+
+                const newIds = currentIds.filter(id => id !== sampleId);
+                return {
+                    ...pad,
+                    sampleIds: newIds,
+                    isActive: newIds.length > 0
+                };
             });
 
             emitEvent('update-entire-grid', { grid: newGrid, numBars });
@@ -582,10 +729,9 @@ export const useSequencer = (
             setBpm(newBpm);
         });
 
-        socket.on('sync-entire-grid', ({ grid, numBars: remoteBars }) => {
+        socket.on('sync-entire-grid', ({ grid }) => {
             if (!shouldIgnoreServer()) {
                 setGridState(grid);
-                setNumBars(remoteBars);
             }
         });
 
@@ -612,47 +758,46 @@ export const useSequencer = (
         });
 
         socket.on('initial-state', async (data) => {
-            if (data.samples) {
-                for (const s of data.samples) {
-                    if (!players.current[s.id]) {
-                        // Check if another sample already loaded this URL
-                        const existingPlayer = Object.values(players.current).find(p => p.url === s.url);
+            if (Array.isArray(data.samples)) {
+                // A room can list the same sample twice; keep one entry per id
+                const uniqueSamples = [...new Map(data.samples.filter(s => s?.id).map(s => [s.id, s])).values()];
 
-                        if (existingPlayer && existingPlayer.buffer) {
-                            players.current[s.id] = existingPlayer; // reuse!
-                            setSamples(prev => {
-                                if (prev.find(x => x.id === s.id)) return prev;
-                                return [...prev, {
-                                    ...s,
-                                    buffer: existingPlayer.buffer
-                                }];
-                            });
-                        } else {
-                            await addNewPlayer(s);
-                        }
+                for (const s of uniqueSamples) {
+                    const loadedPlayer = players.current[s.id];
+                    if (loadedPlayer?.buffer) {
+                        upsertSample({ ...s, buffer: loadedPlayer.buffer });
+                        continue;
+                    }
+                    if (loadedPlayer) continue; // still loading
+
+                    // Check if another sample already loaded this URL
+                    const existingPlayer = Object.values(players.current).find(p => p.url === s.url);
+
+                    if (existingPlayer?.buffer) {
+                        players.current[s.id] = existingPlayer; // reuse!
+                        upsertSample({ ...s, buffer: existingPlayer.buffer });
+                    } else {
+                        await addNewPlayer(s);
                     }
                 }
             }
             if (data.grid) setGridState(data.grid);
-            if (data.numBars) setNumBars(data.numBars);
             if (data.bpm) setBpm(data.bpm);
         });
 
         socket.on('download-sample', async (sampleData) => {
+            if (!sampleData?.id) return;
             console.log(`[RECEIVE] New sample notification: ${sampleData.name}`);
+
             const existingPlayer = Object.values(players.current).find(p => p.url === sampleData.url);
 
-            if (existingPlayer && existingPlayer.buffer) {
+            if (existingPlayer?.buffer) {
                 // Reuse existing buffer/player for the new ID
                 players.current[sampleData.id] = existingPlayer;
-
-                setSamples(prev => {
-                    if (prev.find(x => x.id === sampleData.id)) return prev;
-                    return [...prev, {
-                        ...sampleData,
-                        buffer: existingPlayer.buffer,
-                        chokeGroup: sampleData.chokeGroup || "none"
-                    }];
+                upsertSample({
+                    ...sampleData,
+                    buffer: existingPlayer.buffer,
+                    chokeGroup: sampleData.chokeGroup || "none"
                 });
             } else {
                 await addNewPlayer(sampleData);
@@ -735,46 +880,13 @@ export const useSequencer = (
             socket.off('remove-sample');
             socket.off('update-sample-volume');
         };
-    }, [socket, shouldIgnoreServer, setGridState, roomName ]);
+    }, [socket, shouldIgnoreServer, setGridState, roomName, upsertSample, addNewPlayer ]);
 
     // Request state only after this hook's listeners are mounted. Pending users
     // cannot request it because the server verifies room membership first.
     useEffect(() => {
         if (socket && roomName) socket.emit('get-initial-state', roomName);
     }, [socket, roomName]);
-
-    const addNewPlayer = async (sampleData) => {
-        if (players.current[sampleData.id]) return;
-
-        try {
-            console.log(`[AUDIO] Decoding buffer for: ${sampleData.name} ...`);
-            const startTime = performance.now();
-
-            const newPlayer = new Tone.Player().toDestination();
-            await newPlayer.load(sampleData.url);
-
-            newPlayer.url = sampleData.url;
-
-            players.current[sampleData.id] = newPlayer;
-
-            const duration = (performance.now() - startTime).toFixed(2);
-            console.log(`[AUDIO] ${sampleData.name} ready! Load time: ${duration}ms`);
-
-            setSamples(prev => [...prev, {
-                ...sampleData,
-                buffer: newPlayer.buffer,
-                startTime: sampleData.startTime !== undefined ? sampleData.startTime : 0,
-                endTime: sampleData.endTime !== undefined ? sampleData.endTime : newPlayer.buffer.duration * 1000,
-                chokeGroup: sampleData.chokeGroup || "none",
-                color: sampleData.color || '#f5820a'
-            }]);
-        } catch (err) {
-            console.error(`[AUDIO] Failed to load ${sampleData.url}:`, err);
-
-            alert(`Audio Decode Error: ${err.message}`);
-
-        }
-    };
 
     const loadFile = async (file) => {
         if (!file.type.startsWith('audio/')) {
@@ -831,6 +943,39 @@ export const useSequencer = (
         }
     };
 
+    // Load a saved project into the room: samples, edits and placements
+    const applyProject = async (project) => {
+        if (!project) return;
+
+        stopAll();
+
+        // Replace the room's current samples with the saved ones
+        [...sampleRef.current].forEach(sample => {
+            const player = players.current[sample.id];
+            if (player) {
+                if (typeof player.stop === 'function') player.stop();
+                delete players.current[sample.id];
+            }
+            socket.emit('delete-sample', sample.id);
+        });
+        setSamples([]);
+        setSelectedSampleId(null);
+
+        for (const sample of project.samples || []) {
+            await addNewPlayer(sample);
+            socket.emit('share-sample', { roomId: roomName, sampleData: sample });
+        }
+
+        if (Array.isArray(project.grid) && project.grid.length > 0) {
+            const nextBars = Math.max(1, Math.ceil(project.grid.length / stepsPerBar));
+            gridRef.current = project.grid;
+            setGridState(project.grid);
+            emitEvent('update-entire-grid', { grid: project.grid, numBars: nextBars });
+        }
+
+        if (project.bpm) updateBpmGlobal(project.bpm);
+    };
+
     // Derived State
     const currentBarIdx = activeStep === -1 ? 0 : Math.floor(activeStep / (rows * cols));
 
@@ -855,12 +1000,14 @@ export const useSequencer = (
         togglePlayback,
         setSelectedSampleId,
         addBar,
+        duplicateBar,
         deleteBar,
         stopAll,
         duplicateSample,
         deleteSample,
         tapBpm,
         loadFile,
+        applyProject,
         setBpm: updateBpmGlobal,
         setChokeGroup,
         setSampleStart,

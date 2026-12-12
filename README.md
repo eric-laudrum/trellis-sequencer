@@ -59,8 +59,11 @@ pnpm install multer --workspace=server
 [] Undo sample start time edit
 [] Zoom on sample with +/- buttons instead of mouse drag
 [x] Chat section
-[] Username selection
+[X] Username selection
 [] Profile picture
+[x] Save room / project to account (max 3)
+[x] Optional chat saving (off by default)
+[x] Download song as WAV / MP3
 [] Identify user pad (unique colour)
   [] Default colours
   [] User selected colour
