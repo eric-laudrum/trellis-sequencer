@@ -37,6 +37,7 @@ export const useSequencer = (
 
     const players = useRef({});
     const sampleRef = useRef([]);
+    const loadingSampleIds = useRef(new Set());
     const gridRef = useRef(gridState);
     const lastTriggerRef = useRef({ time: 0, offset: 0 });
     const bpmRef = useRef(bpm);
@@ -82,6 +83,60 @@ export const useSequencer = (
             numBars: Math.max(1, Math.ceil(nextGrid.length / stepsPerBar))
         });
     }, [emitEvent, setGridState, stepsPerBar]);
+
+    // Keep exactly one library entry per sample id (rooms can resend the same sample on join)
+    const upsertSample = useCallback((sampleData) => {
+        if (!sampleData?.id) return;
+
+        setSamples(prev => {
+            const index = prev.findIndex(s => s.id === sampleData.id);
+            if (index === -1) return [...prev, sampleData];
+
+            const next = [...prev];
+            next[index] = { ...next[index], ...sampleData };
+            return next;
+        });
+    }, []);
+
+    // Loads one sample into the audio engine and the library exactly once
+    const addNewPlayer = useCallback(async (sampleData) => {
+        if (!sampleData?.id) return;
+        // Bail if this sample is already loaded or loading (a room resend must not duplicate it)
+        if (players.current[sampleData.id] || loadingSampleIds.current.has(sampleData.id)) return;
+
+        loadingSampleIds.current.add(sampleData.id);
+
+        try {
+            console.log(`[AUDIO] Decoding buffer for: ${sampleData.name} ...`);
+            const startTime = performance.now();
+
+            const newPlayer = new Tone.Player().toDestination();
+            await newPlayer.load(sampleData.url);
+
+            newPlayer.url = sampleData.url;
+
+            players.current[sampleData.id] = newPlayer;
+
+            const duration = (performance.now() - startTime).toFixed(2);
+            console.log(`[AUDIO] ${sampleData.name} ready! Load time: ${duration}ms`);
+
+            upsertSample({
+                ...sampleData,
+                buffer: newPlayer.buffer,
+                startTime: sampleData.startTime !== undefined ? sampleData.startTime : 0,
+                endTime: sampleData.endTime !== undefined ? sampleData.endTime : newPlayer.buffer.duration * 1000,
+                chokeGroup: sampleData.chokeGroup || "none",
+                color: sampleData.color || '#f5820a'
+            });
+        } catch (err) {
+            console.error(`[AUDIO] Failed to load ${sampleData.url}:`, err);
+
+            alert(`Audio Decode Error: ${err.message}`);
+
+        } finally {
+            loadingSampleIds.current.delete(sampleData.id);
+        }
+    }, [upsertSample]);
 
     // Sync refs for audio engine
     useEffect(() => { gridRef.current = gridState; }, [gridState]);
@@ -703,24 +758,26 @@ export const useSequencer = (
         });
 
         socket.on('initial-state', async (data) => {
-            if (data.samples) {
-                for (const s of data.samples) {
-                    if (!players.current[s.id]) {
-                        // Check if another sample already loaded this URL
-                        const existingPlayer = Object.values(players.current).find(p => p.url === s.url);
+            if (Array.isArray(data.samples)) {
+                // A room can list the same sample twice; keep one entry per id
+                const uniqueSamples = [...new Map(data.samples.filter(s => s?.id).map(s => [s.id, s])).values()];
 
-                        if (existingPlayer && existingPlayer.buffer) {
-                            players.current[s.id] = existingPlayer; // reuse!
-                            setSamples(prev => {
-                                if (prev.find(x => x.id === s.id)) return prev;
-                                return [...prev, {
-                                    ...s,
-                                    buffer: existingPlayer.buffer
-                                }];
-                            });
-                        } else {
-                            await addNewPlayer(s);
-                        }
+                for (const s of uniqueSamples) {
+                    const loadedPlayer = players.current[s.id];
+                    if (loadedPlayer?.buffer) {
+                        upsertSample({ ...s, buffer: loadedPlayer.buffer });
+                        continue;
+                    }
+                    if (loadedPlayer) continue; // still loading
+
+                    // Check if another sample already loaded this URL
+                    const existingPlayer = Object.values(players.current).find(p => p.url === s.url);
+
+                    if (existingPlayer?.buffer) {
+                        players.current[s.id] = existingPlayer; // reuse!
+                        upsertSample({ ...s, buffer: existingPlayer.buffer });
+                    } else {
+                        await addNewPlayer(s);
                     }
                 }
             }
@@ -729,20 +786,18 @@ export const useSequencer = (
         });
 
         socket.on('download-sample', async (sampleData) => {
+            if (!sampleData?.id) return;
             console.log(`[RECEIVE] New sample notification: ${sampleData.name}`);
+
             const existingPlayer = Object.values(players.current).find(p => p.url === sampleData.url);
 
-            if (existingPlayer && existingPlayer.buffer) {
+            if (existingPlayer?.buffer) {
                 // Reuse existing buffer/player for the new ID
                 players.current[sampleData.id] = existingPlayer;
-
-                setSamples(prev => {
-                    if (prev.find(x => x.id === sampleData.id)) return prev;
-                    return [...prev, {
-                        ...sampleData,
-                        buffer: existingPlayer.buffer,
-                        chokeGroup: sampleData.chokeGroup || "none"
-                    }];
+                upsertSample({
+                    ...sampleData,
+                    buffer: existingPlayer.buffer,
+                    chokeGroup: sampleData.chokeGroup || "none"
                 });
             } else {
                 await addNewPlayer(sampleData);
@@ -825,46 +880,13 @@ export const useSequencer = (
             socket.off('remove-sample');
             socket.off('update-sample-volume');
         };
-    }, [socket, shouldIgnoreServer, setGridState, roomName ]);
+    }, [socket, shouldIgnoreServer, setGridState, roomName, upsertSample, addNewPlayer ]);
 
     // Request state only after this hook's listeners are mounted. Pending users
     // cannot request it because the server verifies room membership first.
     useEffect(() => {
         if (socket && roomName) socket.emit('get-initial-state', roomName);
     }, [socket, roomName]);
-
-    const addNewPlayer = async (sampleData) => {
-        if (players.current[sampleData.id]) return;
-
-        try {
-            console.log(`[AUDIO] Decoding buffer for: ${sampleData.name} ...`);
-            const startTime = performance.now();
-
-            const newPlayer = new Tone.Player().toDestination();
-            await newPlayer.load(sampleData.url);
-
-            newPlayer.url = sampleData.url;
-
-            players.current[sampleData.id] = newPlayer;
-
-            const duration = (performance.now() - startTime).toFixed(2);
-            console.log(`[AUDIO] ${sampleData.name} ready! Load time: ${duration}ms`);
-
-            setSamples(prev => [...prev, {
-                ...sampleData,
-                buffer: newPlayer.buffer,
-                startTime: sampleData.startTime !== undefined ? sampleData.startTime : 0,
-                endTime: sampleData.endTime !== undefined ? sampleData.endTime : newPlayer.buffer.duration * 1000,
-                chokeGroup: sampleData.chokeGroup || "none",
-                color: sampleData.color || '#f5820a'
-            }]);
-        } catch (err) {
-            console.error(`[AUDIO] Failed to load ${sampleData.url}:`, err);
-
-            alert(`Audio Decode Error: ${err.message}`);
-
-        }
-    };
 
     const loadFile = async (file) => {
         if (!file.type.startsWith('audio/')) {

@@ -201,7 +201,8 @@ io.on('connection', (socket) => {
         socket.emit('initial-state', {
             grid: room.grid,
             bpm: room.bpm,
-            samples: room.samples,
+            // Never hand out the same sample id twice
+            samples: [...new Map(room.samples.filter(s => s?.id).map(s => [s.id, s])).values()],
             numBars: room.numBars,
         });
     });
@@ -287,8 +288,16 @@ io.on('connection', (socket) => {
 
     socket.on('share-sample', ({ roomId, sampleData }) => {
         const room = isMemberOf(socket, roomId);
-        if (!room || !sampleData) return;
-        room.samples.push(sampleData);
+        if (!room || !sampleData?.id) return;
+
+        // One entry per sample id: re-shares update instead of stacking duplicates
+        const existingIndex = room.samples.findIndex(s => s.id === sampleData.id);
+        if (existingIndex >= 0) {
+            room.samples[existingIndex] = sampleData;
+        } else {
+            room.samples.push(sampleData);
+        }
+
         socket.to(roomId).emit('download-sample', sampleData);
     });
 
